@@ -1,11 +1,13 @@
 import json
+import io
 import urllib.error
+from email.message import Message
 
 import mongomock
 import pytest
 from fastapi.testclient import TestClient
 
-from collector import StopCollection, fetch, normalize, progress
+from collector import StopCollection, fetch, normalize, progress, sanitize_body_preview
 from database import ensure_indexes, insert_outcomes
 import main
 from collector_lock import CollectorAlreadyRunning, ProcessLock
@@ -54,6 +56,35 @@ def test_access_denial_stops_without_retry(monkeypatch):
     monkeypatch.setattr("collector.urllib.request.build_opener", lambda *a: type("O", (), {"open": denied})())
     with pytest.raises(StopCollection, match="HTTP 429"):
         fetch()
+
+
+def test_http_403_logs_sanitized_diagnostics_and_stops_once(monkeypatch, caplog):
+    headers = Message()
+    headers["Server"] = "cloud-edge"
+    headers["Content-Type"] = "text/html; charset=utf-8"
+    headers["CF-Ray"] = "ray-test-123"
+    headers["Set-Cookie"] = "auth-cookie-do-not-log"
+    body = ("denied Authorization: Bearer bearer-secret "
+            "Cookie: session=cookie-secret; other=value "
+            '"token":"json-secret" password=pass-secret '
+            "mongodb+srv://user:db-secret@host.example response=" + "x" * 1200)
+    denied = urllib.error.HTTPError("safe-url", 403, "Forbidden", headers, io.BytesIO(body.encode()))
+    calls = []
+    def open_once(*args, **kwargs):
+        calls.append(1)
+        raise denied
+    monkeypatch.setattr("collector.urllib.request.build_opener",
+        lambda *args: type("Opener", (), {"open": open_once})())
+    with pytest.raises(StopCollection, match="HTTP 403"):
+        fetch()
+    assert len(calls) == 1
+    message = caplog.records[-1].getMessage()
+    for text in ["status=403", "Forbidden", "cloud-edge", "text/html", "ray-test-123", "timestamp_utc"]:
+        assert text in message
+    for secret in ["bearer-secret", "cookie-secret", "json-secret", "pass-secret", "db-secret", "auth-cookie-do-not-log"]:
+        assert secret not in message
+    preview = sanitize_body_preview(body)
+    assert len(preview) <= 1000
 
 
 def test_target_completion_stops_at_exact_limit(monkeypatch):

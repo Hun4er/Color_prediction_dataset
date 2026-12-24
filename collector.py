@@ -59,6 +59,50 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_SECRET_FIELD = re.compile(
+    r"(?i)([\"']?\b(?:authorization|proxy-authorization|cookie|set-cookie|"
+    r"x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|"
+    r"token|password|passwd|secret)\b[\"']?\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s,;<>]+)"
+)
+_AUTH_VALUE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
+_URL_USERINFO = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^/@\s]+@")
+_COOKIE_LINE = re.compile(r"(?im)(\b(?:cookie|set-cookie)\s*:\s*)[^\r\n<]+")
+
+
+def sanitize_body_preview(body: str, limit: int = 1000) -> str:
+    """Remove common credential-bearing forms before writing a bounded preview."""
+    safe = _URL_USERINFO.sub(r"\1[REDACTED]@", body)
+    safe = _COOKIE_LINE.sub(r"\1[REDACTED]", safe)
+    safe = _AUTH_VALUE.sub(r"\1 [REDACTED]", safe)
+    safe = _SECRET_FIELD.sub(r"\1[REDACTED]", safe)
+    safe = "".join(ch if ch.isprintable() or ch in "\t\n\r" else " " for ch in safe)
+    return safe[:limit]
+
+
+def log_http_403(exc: urllib.error.HTTPError) -> None:
+    """Log only an allowlist of response metadata and a sanitized bounded body."""
+    headers = exc.headers
+
+    def header(name: str) -> str:
+        value = headers.get(name, "") if headers else ""
+        return " ".join(str(value).split())[:200]
+
+    try:
+        raw = exc.read(4000)
+        body = raw.decode("utf-8", errors="replace") if raw else ""
+    except Exception:
+        body = "[unavailable]"
+    preview = sanitize_body_preview(body)
+    reason = sanitize_body_preview(str(exc.reason), 200)
+    timestamp = dt.datetime.now(dt.timezone.utc).isoformat()
+    log.warning(
+        "HTTP 403 diagnostics status=%d reason=%r server=%r content_type=%r "
+        "cf_ray=%r timestamp_utc=%s body_preview=%r",
+        exc.code, reason, header("Server"), header("Content-Type"),
+        header("CF-Ray"), timestamp, preview
+    )
+
+
 def fetch(url: str = URL, timeout: int = 20) -> list[dict[str, Any]]:
     req = urllib.request.Request(url + "?ts=" + str(int(time.time() * 1000)),
         headers={"Accept": "application/json", "User-Agent": "OfflineRandomnessResearch/1.0"})
@@ -72,6 +116,8 @@ def fetch(url: str = URL, timeout: int = 20) -> list[dict[str, Any]]:
     except urllib.error.HTTPError as exc:
         if exc.code in (408, 500, 502, 503, 504):
             raise OSError(f"Temporary HTTP error {exc.code}") from exc
+        if exc.code == 403:
+            log_http_403(exc)
         # 429 and all access restrictions stop immediately.
         raise StopCollection(f"HTTP {exc.code}. Collection stopped.") from exc
     if len(raw) > 2_000_000:
