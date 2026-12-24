@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+# Cover common nested locations explicitly as well.
+research_data/.env
+research_data/.env.*
+__pycache__/
+.pytest_cache/
+.venv/
+.uv-cache/
+*.py[cod]
+*.log

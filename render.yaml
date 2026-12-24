@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: wingo-research-collector
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: MONGODB_URI
+        sync: false
+      - key: API_TOKEN
+        generateValue: true
+      - key: COLLECTION_ENABLED
+        value: "false"
+      - key: COLLECTION_AUTHORIZED
+        value: "false"
+      - key: COLLECTION_INTERVAL
+        value: "60"
+      - key: LOG_LEVEL
+        value: INFO
