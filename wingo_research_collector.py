@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from collector_lock import CollectorAlreadyRunning, ProcessLock
 
 URL = "https://draw.ar-lottery01.com/WinGo/WinGo_30S/GetHistoryIssuePage.json"
 
@@ -429,6 +430,12 @@ def main():
     )
 
     parser.add_argument(
+        "--sync-mongo",
+        action="store_true",
+        help="sync validated local SQLite records to MongoDB after import and collection"
+    )
+
+    parser.add_argument(
         "--self-test",
         action="store_true"
     )
@@ -457,13 +464,19 @@ def main():
 
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
-
     archive = Path(args.archive)
 
     if archive.resolve() == (
         out / "research_results.csv"
     ).resolve():
         parser.error("Archive and export must differ.")
+
+    run_lock = ProcessLock(out / ".collector.lock")
+    try:
+        run_lock.__enter__()
+    except CollectorAlreadyRunning as e:
+        print("STOP:", e, file=sys.stderr)
+        return 3
 
     db = init(out / "research.sqlite3")
 
@@ -491,6 +504,20 @@ def main():
                 "Original archive not found."
             )
 
+        def sync_local_snapshot():
+            if not args.sync_mongo:
+                return
+            try:
+                from local_sync import sync_to_mongo
+                result = sync_to_mongo(out / "research.sqlite3")
+                print("MongoDB sync verified: " + str(result["atlas_after_records"]) +
+                      " source-labelled records", flush=True)
+            except Exception as e:
+                print("WARNING: MongoDB sync failed; local SQLite and CSV remain saved. "
+                      "Sync will retry on the next cycle:", type(e).__name__, flush=True)
+
+        sync_local_snapshot()
+
         export(db, out)
 
         if (
@@ -508,6 +535,8 @@ def main():
 
                 rows = fetch()
                 count = insert(db, rows, FEED)
+                export(db, out)
+                sync_local_snapshot()
 
                 failures = 0
 
@@ -522,7 +551,10 @@ def main():
                     export(db, out)
                     last_export = time.monotonic()
 
-                time.sleep(args.interval)
+                for remaining in range(args.interval, 0, -1):
+                    print(f"Next collection in {remaining:3d}s", end="\r", flush=True)
+                    time.sleep(1)
+                print(" " * 32, end="\r", flush=True)
 
             except (OSError, TimeoutError) as e:
 
@@ -565,6 +597,7 @@ def main():
             export(db, out)
         finally:
             db.close()
+            run_lock.__exit__(None, None, None)
 
 
 if __name__ == "__main__":

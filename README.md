@@ -8,6 +8,8 @@ The immutable SQLite ledger `research_data/research.sqlite3` is the migration so
 
 The collector defaults to disabled. Confirm that automated requests are allowed by the data provider before setting `COLLECTION_AUTHORIZED=true` and `COLLECTION_ENABLED=true`. HTTP 401/403/429 and other non-temporary HTTP errors stop collection. Temporary failures have at most five attempts with exponential backoff. The collector polls no faster than every 60 seconds and stops at 100,000 distinct periods. API tokens and MongoDB credentials are environment variables only.
 
+The documented endpoint interface available to this project exposes only the existing default history response. No authoritative provider documentation for page or date-range parameters was found, and Render has received HTTP 403. This project therefore does not send guessed pagination parameters and does not provide a one-time network backfill mode. Use the authorized CSV import below if the provider supplies historical data through an explicitly permitted channel.
+
 ## Local setup
 
 Use Python 3.10 or newer. Create a virtual environment, install `requirements.txt`, copy `.env.example` to `.env`, and fill in a MongoDB Atlas URI and a long random `API_TOKEN`. Use an Atlas database user restricted to `wingo_research` with read/write access; allow network access only from the required deployment egress ranges where practical. Never commit `.env`.
@@ -29,6 +31,24 @@ python migrate.py --sqlite research_data/research.sqlite3
 The command prints before/after Atlas record counts, SQLite source counts and verifies every migrated value and provenance timestamp. It is idempotent and read-only against SQLite. It stops if a source-period conflicts with a stored outcome or if a migrated field differs. Make an Atlas snapshot/export before migration for operational recovery; do not delete the local source files.
 
 Run local tests with `pytest -q`. Use a test Atlas database for a real connection/reconnection and restart drill; unit tests use an in-memory MongoDB-compatible mock and do not prove Atlas availability.
+
+## Offline import, gap detection and MongoDB synchronization
+
+`local_sync.py` provides separate operations that do not contact the history endpoint:
+
+```powershell
+py local_sync.py --gaps
+py local_sync.py --import-csv authorized-history.csv --source provider_authorized_archive --gaps
+py local_sync.py --sync-mongo
+```
+
+Imports validate each row with the original period, number and colour rules, preserve CSV source labels and observation timestamps, reject outcome conflicts, and roll back the whole import on invalid data. SQLite remains the local source of truth. MongoDB synchronization is incremental and idempotent: a local sync marker is recorded only after the batch is present and verified in Atlas. A failed MongoDB operation leaves SQLite rows available for a later retry. To synchronize automatically whenever the existing local collector imports or retrieves data, run it with `--sync-mongo` (and use `--authorized` only for permitted endpoint collection):
+
+```powershell
+py wingo_research_collector.py --once --authorized --sync-mongo
+py wingo_research_collector.py --collect --authorized --sync-mongo
+```
+
 
 ## Render deployment
 

@@ -1,12 +1,15 @@
+# Environment secrets
 .env
 .env.*
 !.env.example
-# Cover common nested locations explicitly as well.
-research_data/.env
-research_data/.env.*
+
+# Local research data
+research_data/
+
+# Python cache
 __pycache__/
+*.pyc
+
+# Temporary test directories
 .pytest_cache/
-.venv/
-.uv-cache/
-*.py[cod]
-*.log
+.pytest-*/

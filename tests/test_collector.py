@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from collector import StopCollection, fetch, normalize, progress
 from database import ensure_indexes, insert_outcomes
 import main
+from collector_lock import CollectorAlreadyRunning, ProcessLock
 
 
 def row(seq=1, digit=7):
@@ -140,3 +141,20 @@ def test_health_recovers_after_temporary_database_failure(monkeypatch):
     with TestClient(main.app) as client:
         assert client.get("/health").status_code == 503
         assert client.get("/health").status_code == 200
+
+
+def test_local_process_lock_rejects_overlap(tmp_path):
+    path = tmp_path / "collector.lock"
+    with ProcessLock(path):
+        with pytest.raises(CollectorAlreadyRunning):
+            ProcessLock(path).__enter__()
+    with ProcessLock(path):
+        pass
+
+
+def test_batch_launcher_uses_180_seconds_and_never_self_authorizes():
+    from pathlib import Path
+    batch = Path("start_collector.bat").read_text(encoding="utf-8")
+    assert "--interval 180" in batch and "--collect --authorized --sync-mongo" in batch
+    assert "COLLECTION_AUTHORIZED=true in the project-root .env" in batch
+    assert "set COLLECTION_AUTHORIZED=true" not in batch
