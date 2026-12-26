@@ -12,6 +12,15 @@ from pymongo import UpdateOne
 from database import ensure_indexes, make_client, outcomes, record_doc
 
 
+def _records_match(existing: dict, incoming: dict) -> bool:
+    """Archive import times may differ across machines; all other fields must match."""
+    ignored = set()
+    if existing.get("source") == incoming.get("source") == "github_archive_unverified_provenance":
+        ignored = {"observed_at", "observed_at_utc"}
+    return all(existing.get(key) == value for key, value in incoming.items()
+               if key not in ignored)
+
+
 def gap_report(db: sqlite3.Connection) -> dict:
     periods = [row[0] for row in db.execute("SELECT DISTINCT ordinal FROM draws ORDER BY ordinal")]
     ranges = []
@@ -83,7 +92,7 @@ def sync_to_mongo(sqlite_path: str | Path, client=None) -> dict:
                 if old and (old["number"], old["color"]) != (doc["number"], doc["color"]):
                     raise ValueError(f"Conflicting outcomes for {doc['issueNumber']}")
                 existing = by_key.get((doc["source"], doc["issueNumber"]))
-                if existing and any(existing.get(k) != v for k, v in doc.items()):
+                if existing and not _records_match(existing, doc):
                     raise ValueError(f"Existing Atlas record differs for {doc['source']} / {doc['issueNumber']}")
                 query = {"source": doc["source"], "issueNumber": doc["issueNumber"]}
                 operations.append(UpdateOne(query, {"$setOnInsert": doc}, upsert=True))
@@ -97,7 +106,7 @@ def sync_to_mongo(sqlite_path: str | Path, client=None) -> dict:
                 {"issueNumber": {"$in": issues}})}
             for doc in batch:
                 persisted = verified.get((doc["source"], doc["issueNumber"]))
-                if not persisted or any(persisted.get(k) != v for k, v in doc.items()):
+                if not persisted or not _records_match(persisted, doc):
                     raise RuntimeError(f"MongoDB sync verification failed for {doc['issueNumber']}")
             with db:
                 db.executemany("INSERT OR IGNORE INTO mongo_sync(source,issue) VALUES (?,?)",
